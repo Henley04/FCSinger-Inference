@@ -1,0 +1,95 @@
+# FCSinger inference configuration (24 kHz / 200 Hz / 80-dim log-mel dB)
+audio:
+  sample_rate: 24000
+  hop_length: 120
+  n_fft: 1024
+  win_length: 1024
+  n_mels: 80
+  mel_fmin: 0.0
+  mel_fmax: 12000.0
+model:
+  feat_dim: 80
+  mcep_dim: 80
+  bap_dim: 0
+  audit_mcep_dim: 40
+  audit_bap_dim: 3
+  d_model: 160
+  score_layers: 4
+  score_heads: 4
+  score_ffn: 512
+  score_dropout: 0.1
+  attention_type: local_bidirectional
+  local_radius:
+  - 6
+  - 8
+  - 8
+  - 10
+  use_abs_pos_emb: false
+  low_rate: 50
+  ds_factor: 4
+  dur_init_frames: 12
+  n_resblocks: 8
+  res_kernel: 5
+  res_dropout: 0.05
+  high_rate: 200
+  high_dim: 128
+  high_layers: 6
+  high_kernel: 5
+  bn_dim: 64
+  entry_proj_layers: 2
+  dec_dim: 160
+  spk_dim: 256
+  spk_enc_channels: 128
+  control_dim: 6
+  boundary_radius: 1
+  f0_mode: free
+  f0_max_cents: 2400.0
+  f0_expr_scale: 0.0145
+  use_uncertainty: false
+  use_style_condition: false
+  style_hidden: 32
+  use_frame_condition: true
+  use_short_loss: true
+  speaker_inject_at_low_block: 4
+  use_timbre_adapter: true
+  timbre_hidden: 128
+  timbre_rank: 16
+  mel_refiner:
+    enabled: true
+    dim: 192
+    blocks: 3
+    kernel_size: 5
+    dilation:
+    - 1
+    - 2
+    - 1
+    dropout: 0.05
+    zero_init_output: true
+    event_gate: true
+    silence_guard_db: 0.0
+    silence_guard_soft: 3.0
+  use_diffusion: false
+vocoder:
+  arch: vae_sifigan
+  frozen: true
+  vae_checkpoint: pretrained/vaesifigan/vaesifigan.pkl
+  sample_rate: 24000
+  hop_length: 120
+  n_mels: 80
+data:
+  n_phonemes: 64
+train:
+  strict_render_uses_input_duration: true
+  auto_duration: false
+speaker:
+  route: pretrained_external
+  backend: eres2netv2
+  model:
+    id: iic/speech_eres2netv2_sv_zh-cn_16k-common
+    revision: v1.0.1
+    embedding_size: 192
+  identity_bridge:
+    input_dim: 192
+    output_dim: 256
+    rank: 16
+    max_delta_norm: 0.15

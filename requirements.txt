@@ -1,0 +1,8 @@
+torch>=2.0
+numpy>=1.24
+scipy>=1.10
+soundfile>=0.12
+PyYAML>=6.0
+# Optional: automatic download of weights and external dependencies
+# huggingface_hub>=0.20
+# modelscope>=1.10
