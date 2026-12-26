@@ -12,14 +12,13 @@ import torch.nn.functional as F
 from .score_encoder import ScoreEncoder, F0_MODE_CENTS, f0_mode_max_cents, limit_f0_residual
 from .entries import LyricEntry
 from .acoustic_decoder import AcousticDecoder
-from .projection import IdentityBridge
 from .vae_vocoder import VAESiFiGANWrapper
 from .cache import RenderCache, tensor_key
 from .control_render import apply_controls
-from .speaker_contract import check_identity_contract
+from .speaker_contract import check_direct_contract
 from .vae_stats import assert_vae_stats
 
-INFER_PREFIXES = ("score_encoder.", "lyric_entry.", "decoder.", "identity_bridge.", "vocoder.")
+INFER_PREFIXES = ("score_encoder.", "lyric_entry.", "decoder.", "vocoder.")
 
 
 def build_vocoder(cfg):
@@ -38,19 +37,12 @@ class FCSingerSystem(nn.Module):
         self.score_encoder = ScoreEncoder(cfg, n_phonemes)
         self.lyric_entry = LyricEntry(cfg)
         self.decoder = AcousticDecoder(cfg, int(cfg.model.feat_dim))
-        spk = cfg.speaker.identity_bridge
-        self.identity_bridge = IdentityBridge(
-            in_dim=int(spk.input_dim),
-            out_dim=int(spk.output_dim),
-            rank=int(spk.rank),
-            residual_limit=float(spk.max_delta_norm),
-        )
+        self.spk_dim = int(cfg.model.spk_dim)
         self.vocoder = build_vocoder(cfg)
 
     def _cache_signature(self) -> str:
         tensors = (list(self.score_encoder.state_dict().values())
-                   + list(self.decoder.state_dict().values())
-                   + list(self.identity_bridge.state_dict().values()))
+                   + list(self.decoder.state_dict().values()))
         h = hashlib.sha256()
         for t in tensors:
             h.update(t.detach().cpu().numpy().tobytes())
@@ -61,29 +53,28 @@ class FCSingerSystem(nn.Module):
         sd = payload.get("model") if isinstance(payload, dict) else None
         if not isinstance(sd, dict):
             raise RuntimeError(f"invalid checkpoint payload: {path}")
+        if check_contract:
+            check_direct_contract(payload, self.cfg, context=path)
         inf_sd = {k: v for k, v in sd.items() if k.startswith(INFER_PREFIXES)}
-        for name in ("score_encoder", "lyric_entry", "decoder", "identity_bridge", "vocoder"):
+        for name in ("score_encoder", "lyric_entry", "decoder", "vocoder"):
             sub = getattr(self, name)
             sub_sd = {k[len(name) + 1:]: v for k, v in inf_sd.items() if k.startswith(name + ".")}
             sub.load_state_dict(sub_sd, strict=True)
-        if check_contract:
-            saved = (payload.get("extra") or {}).get("identity_contract")
-            if saved is not None:
-                from .speaker_contract import speaker_contract
-                check_identity_contract(saved, speaker_contract(self.cfg), context=path)
         return payload
 
     def speaker_embedding(self, ref_spk_raw: torch.Tensor) -> torch.Tensor:
         if not torch.is_tensor(ref_spk_raw):
             ref_spk_raw = torch.as_tensor(ref_spk_raw)
         raw = ref_spk_raw.float()
-        if raw.ndim != 2 or raw.shape[-1] != 192:
-            raise ValueError(f"ref_spk_raw must be [B,192], got {tuple(raw.shape)}")
+        if raw.ndim == 1:
+            raw = raw.unsqueeze(0)
+        if raw.ndim != 2 or raw.shape[-1] != self.spk_dim:
+            raise ValueError(f"ref_spk_raw must be [B,{self.spk_dim}], got {tuple(raw.shape)}")
         if not torch.isfinite(raw).all():
             raise ValueError("ref_spk_raw contains NaN/Inf")
         if (raw.norm(dim=-1) < 1e-8).any():
             raise ValueError("ref_spk_raw contains zero vector")
-        return self.identity_bridge(raw)
+        return F.normalize(raw, p=2, dim=-1, eps=1e-8)
 
     def compile_singer(self, ref_spk_raw: torch.Tensor) -> dict:
         spk_emb = self.speaker_embedding(ref_spk_raw)

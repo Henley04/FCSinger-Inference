@@ -83,13 +83,12 @@ train:
   auto_duration: false
 speaker:
   route: pretrained_external
-  backend: eres2netv2
+  backend: byol
   model:
-    id: iic/speech_eres2netv2_sv_zh-cn_16k-common
-    revision: v1.0.1
-    embedding_size: 192
-  identity_bridge:
-    input_dim: 192
+    id: syxppp/singer-identity-byol
+    embedding_size: 1000
+  projection:
+    arch: Linear(1000->256)+L2
+    input_dim: 1000
     output_dim: 256
-    rank: 16
-    max_delta_norm: 0.15
+    l2_normalize: true

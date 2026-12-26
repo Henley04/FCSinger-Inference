@@ -1,61 +1,56 @@
-"""Identity-bridge metadata contract for checkpoint compatibility checks."""
+"""Direct-projection checkpoint contract for the released FCSinger weights."""
 from __future__ import annotations
 
-FRONTEND_VERSION = "kaldi_fbank80_v1"
-IDENTITY_BRIDGE_VERSION = "isometric_residual_v1"
-DOMAIN_ADAPTER_VERSION = "residual_mlp_v1"
-CACHE_SCHEMA_VERSION = 2
-SPEAKER_WEIGHT_SHA256 = "0eb4057106b2573dd7b132cf0c36273ab29afd192c1610f80baa9c556dbb963c"
-SPEAKER_SOURCE_COMMIT = "065629c313eaf1a01c65c640c46d77e61e9607b4"
-ROUTE_LEGACY = "legacy"
-ROUTE_PRETRAINED = "pretrained_external"
-
-CONTRACT_KEYS = (
-    "route", "backend", "model_id", "revision", "weight_sha256",
-    "frontend_version", "embedding_dim", "spk_dim", "bridge_version",
-    "domain_adapter",
-)
+CHECKPOINT_FORMAT = "fc_singer_inference_direct_v1"
+DIRECT_PROJECTION_VERSION = "linear_l2_v1"
+FRONTEND_VERSION = "byol_torchscript_44k1_v1"
+BYOL_EMBEDDING_DIM = 1000
 
 
 def speaker_contract(cfg) -> dict:
-    spk = cfg.speaker
-    bridge = spk.identity_bridge
+    proj = cfg.speaker.projection
     return {
-        "schema_version": CACHE_SCHEMA_VERSION,
-        "route": str(spk.route),
-        "backend": str(spk.backend),
-        "model_id": str(spk.model.id),
-        "revision": str(spk.model.revision),
-        "weight_sha256": SPEAKER_WEIGHT_SHA256,
-        "source_commit": SPEAKER_SOURCE_COMMIT,
-        "frontend_version": FRONTEND_VERSION,
-        "embedding_dim": int(spk.model.embedding_size),
+        "schema_version": 3,
+        "route": str(cfg.speaker.route),
+        "backend": str(cfg.speaker.backend),
+        "model_id": str(cfg.speaker.model.id),
+        "embedding_dim": int(cfg.speaker.model.embedding_size),
         "spk_dim": int(cfg.model.spk_dim),
-        "dtype": "float32",
-        "normalization": "l2",
-        "dither": 0.0,
-        "mean_normalization": True,
-        "bridge_version": IDENTITY_BRIDGE_VERSION,
-        "bridge": {
-            "input_dim": int(bridge.input_dim),
-            "output_dim": int(bridge.output_dim),
-            "rank": int(bridge.rank),
-            "max_delta_norm": float(bridge.max_delta_norm),
+        "projection_version": DIRECT_PROJECTION_VERSION,
+        "projection": {
+            "input_dim": int(proj.input_dim),
+            "output_dim": int(proj.output_dim),
+            "l2_normalize": bool(proj.l2_normalize),
         },
-        "domain_adapter": {"enabled": False, "version": None, "sha256": None},
     }
 
 
-def check_identity_contract(saved, expected, context: str = "ckpt") -> None:
-    if not isinstance(saved, dict):
-        raise RuntimeError(f"[{context}] checkpoint missing identity_contract")
-    diffs = []
-    for k in CONTRACT_KEYS:
-        sv, ev = saved.get(k), expected.get(k)
-        if k == "domain_adapter":
-            sv = bool((sv or {}).get("enabled")) if isinstance(sv, dict) else bool(sv)
-            ev = bool((ev or {}).get("enabled")) if isinstance(ev, dict) else bool(ev)
-        if sv != ev:
-            diffs.append(f"{k}: ckpt={sv!r} config={ev!r}")
-    if diffs:
-        raise RuntimeError(f"[{context}] identity_contract mismatch: " + "; ".join(diffs))
+def check_direct_contract(payload, cfg, context: str = "ckpt") -> None:
+    if not isinstance(payload, dict):
+        raise RuntimeError(f"[{context}] invalid checkpoint payload")
+    fmt = payload.get("format")
+    if fmt != CHECKPOINT_FORMAT:
+        raise RuntimeError(
+            f"[{context}] unsupported checkpoint format {fmt!r}; "
+            f"this release requires {CHECKPOINT_FORMAT!r}"
+        )
+    extra = payload.get("extra") or {}
+    if not bool(extra.get("byol_direct")):
+        raise RuntimeError(f"[{context}] checkpoint does not declare extra.byol_direct=true")
+    proj_sd = payload.get("byol_proj")
+    if not isinstance(proj_sd, dict):
+        raise RuntimeError(f"[{context}] checkpoint missing byol_proj weights")
+    spk_dim = int(cfg.model.spk_dim)
+    in_dim = int(cfg.speaker.model.embedding_size)
+    weight = proj_sd.get("weight")
+    bias = proj_sd.get("bias")
+    if weight is None or tuple(weight.shape) != (spk_dim, in_dim):
+        raise RuntimeError(
+            f"[{context}] byol_proj.weight must be {(spk_dim, in_dim)}, "
+            f"got {None if weight is None else tuple(weight.shape)}"
+        )
+    if bias is None or tuple(bias.shape) != (spk_dim,):
+        raise RuntimeError(
+            f"[{context}] byol_proj.bias must be {(spk_dim,)}, "
+            f"got {None if bias is None else tuple(bias.shape)}"
+        )

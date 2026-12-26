@@ -19,7 +19,7 @@ CONTROL_KEYS = ("energy", "brightness", "formant", "vibrato", "breathiness", "ga
 
 
 def resolve_model_file(spec: str | None, repo_id: str = "Henley04/FCSinger",
-                       filename: str = "fc_singer_p1_byol_4000.pt",
+                       filename: str = "fc_singer_p1_byol_direct_8000_heldout.pt",
                        modelscope_repo: str = "syxppp/FCSinger") -> str:
     if spec and os.path.isfile(spec):
         return os.path.abspath(spec)
@@ -65,7 +65,7 @@ def main(argv: list[str] | None = None):
     p.add_argument("--byol-ts", default=None, help="BYOL model.ts (auto-download if omitted)")
     p.add_argument("--score", required=True, help="score JSON with phn_id / phn_dur_ms / note_pitch")
     p.add_argument("--ref-audio", default=None, help="reference vocal waveform (any sample rate)")
-    p.add_argument("--ref-embedding", default=None, help="pre-extracted 192-d .npy vector")
+    p.add_argument("--ref-embedding", default=None, help="pre-extracted 256-d L2-normalized .npy vector")
     p.add_argument("--out", required=True, help="output WAV path")
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     p.add_argument("--seed", type=int, default=1234)

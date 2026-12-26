@@ -1,4 +1,4 @@
-"""Frozen BYOL singer-identity reference encoder + learned 1000->192 projection."""
+"""Frozen BYOL singer-identity reference encoder + learned 1000->256 linear projection."""
 from __future__ import annotations
 
 import math
@@ -7,12 +7,15 @@ import os
 import numpy as np
 import soundfile as sf
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
 from scipy.signal import resample_poly
 
+from .projection import DirectProjection
+
 BYOL_MODEL_ID = "syxppp/singer-identity-byol"
 BYOL_WINDOW = 44100 * 4
+BYOL_EMBED_DIM = 1000
+CHECKPOINT_FORMAT = "fc_singer_inference_direct_v1"
 
 
 def _resample(wav: np.ndarray, sr: int, target: int = 44100) -> np.ndarray:
@@ -43,29 +46,47 @@ def resolve_byol_ts(path: str | None = None) -> str:
 
 
 class BYOLReferenceEncoder:
-    """Produces [1,192] ref_spk_raw from a 4-second reference waveform."""
+    """Produces L2-normalized [1,256] speaker conditioning from a 4-second reference waveform."""
 
     def __init__(self, byol_ts_path: str | None = None, byol_proj_sd: dict | None = None,
-                 device: str = "cpu"):
+                 out_dim: int = 256, device: str = "cpu"):
         self.device = device
         self.byol = torch.jit.load(resolve_byol_ts(byol_ts_path),
                                    map_location=device).eval()
         for p in self.byol.parameters():
             p.requires_grad_(False)
-        self.proj = nn.Sequential(nn.Linear(1000, 192), nn.LayerNorm(192)).to(device).eval()
-        if byol_proj_sd is not None:
-            self.proj.load_state_dict(byol_proj_sd, strict=True)
-        else:
+        if not isinstance(byol_proj_sd, dict):
             raise RuntimeError("checkpoint missing byol_proj weights")
+        weight = byol_proj_sd.get("weight")
+        bias = byol_proj_sd.get("bias")
+        if weight is None or tuple(weight.shape) != (int(out_dim), BYOL_EMBED_DIM):
+            raise RuntimeError(
+                f"expected byol_proj.weight {(int(out_dim), BYOL_EMBED_DIM)}, "
+                f"got {None if weight is None else tuple(weight.shape)}"
+            )
+        if bias is None or tuple(bias.shape) != (int(out_dim),):
+            raise RuntimeError(
+                f"expected byol_proj.bias {(int(out_dim),)}, "
+                f"got {None if bias is None else tuple(bias.shape)}"
+            )
+        self.proj = DirectProjection(BYOL_EMBED_DIM, int(out_dim)).to(device).eval()
+        self.proj.load_state_dict({"weight": weight, "bias": bias}, strict=True)
 
     @classmethod
     def from_checkpoint(cls, ckpt_path: str, byol_ts_path: str | None = None,
                         device: str = "cpu") -> "BYOLReferenceEncoder":
         payload = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+        if not isinstance(payload, dict) or payload.get("format") != CHECKPOINT_FORMAT \
+                or not bool((payload.get("extra") or {}).get("byol_direct")):
+            raise RuntimeError(
+                f"checkpoint {ckpt_path} is not the direct-projection FCSinger release "
+                f"({CHECKPOINT_FORMAT}, extra.byol_direct=true)"
+            )
         sd = payload.get("byol_proj")
-        if not isinstance(sd, dict):
-            raise RuntimeError(f"checkpoint {ckpt_path} has no byol_proj weights")
-        return cls(byol_ts_path=byol_ts_path, byol_proj_sd=sd, device=device)
+        if not isinstance(sd, dict) or "weight" not in sd:
+            raise RuntimeError(f"checkpoint {ckpt_path} has no direct byol_proj weights")
+        out_dim = int(sd["weight"].shape[0])
+        return cls(byol_ts_path=byol_ts_path, byol_proj_sd=sd, out_dim=out_dim, device=device)
 
     @torch.no_grad()
     def encode_wav(self, wav: np.ndarray, sr: int) -> torch.Tensor:
@@ -79,8 +100,7 @@ class BYOLReferenceEncoder:
         else:
             x = x[:BYOL_WINDOW]
         t = torch.from_numpy(x).unsqueeze(0).to(self.device)
-        emb = _l2(self.byol(t))
-        return _l2(self.proj(emb))
+        return _l2(self.proj(self.byol(t)))
 
     @torch.no_grad()
     def encode_file(self, path: str) -> torch.Tensor:
